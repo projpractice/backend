@@ -20,6 +20,7 @@ uvicorn app.main:app --reload
 Дополнительные переменные:
 
 - `CONFIDENCE_THRESHOLD` — минимальный confidence (по умолчанию 0.25).
+- `NMS_THRESHOLD` — IoU-порог Non-Maximum Suppression (по умолчанию 0.5).
 - `DEVICE` — `cpu`, `cuda`, `cuda:0` и т.д.
 - `MAX_VIDEO_FRAMES` — ограничение на количество обрабатываемых кадров (0 = весь файл).
 

@@ -18,6 +18,13 @@ class Settings(BaseSettings):
         le=1.0,
         description="Minimum confidence score for returning a detection.",
     )
+    nms_threshold: float = Field(
+        default=0.5,
+        alias="NMS_THRESHOLD",
+        ge=0.0,
+        le=1.0,
+        description="IoU threshold used for Non-Maximum Suppression.",
+    )
     device: str = Field(
         default="mps",
         alias="DEVICE",

@@ -61,7 +61,40 @@ class MuzzleDetector:
                     y_max=int(y2),
                 )
             )
-        return detections
+        return self._non_max_suppression(detections)
+
+    @staticmethod
+    def _intersection_over_union(a: BoundingBox, b: BoundingBox) -> float:
+        """Return IoU for two boxes defined in absolute pixel coordinates."""
+        inter_x_min = max(a.x_min, b.x_min)
+        inter_y_min = max(a.y_min, b.y_min)
+        inter_x_max = min(a.x_max, b.x_max)
+        inter_y_max = min(a.y_max, b.y_max)
+
+        inter_w = max(0, inter_x_max - inter_x_min)
+        inter_h = max(0, inter_y_max - inter_y_min)
+        inter_area = inter_w * inter_h
+        if inter_area <= 0:
+            return 0.0
+
+        area_a = max(0, a.x_max - a.x_min) * max(0, a.y_max - a.y_min)
+        area_b = max(0, b.x_max - b.x_min) * max(0, b.y_max - b.y_min)
+        union = area_a + area_b - inter_area
+        if union <= 0:
+            return 0.0
+        return inter_area / union
+
+    def _non_max_suppression(self, boxes: Sequence[BoundingBox]) -> List[BoundingBox]:
+        """Apply class-agnostic NMS with the configured IoU threshold."""
+        threshold = self._settings.nms_threshold
+        if not boxes or threshold <= 0:
+            return list(boxes)
+
+        keep: List[BoundingBox] = []
+        for candidate in sorted(boxes, key=lambda bbox: bbox.confidence, reverse=True):
+            if all(self._intersection_over_union(candidate, kept) < threshold for kept in keep):
+                keep.append(candidate)
+        return keep
 
     def detect(self, frame: np.ndarray) -> List[BoundingBox]:
         """Return detections for the given image."""
