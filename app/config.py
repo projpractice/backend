@@ -12,7 +12,7 @@ class Settings(BaseSettings):
         description="Path to the trained YOLO weights.",
     )
     confidence_threshold: float = Field(
-        default=0.25,
+        default=0.3,
         alias="CONFIDENCE_THRESHOLD",
         ge=0.0,
         le=1.0,
