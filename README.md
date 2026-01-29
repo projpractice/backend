@@ -21,6 +21,13 @@ uvicorn app.main:app --reload
 
 - `CONFIDENCE_THRESHOLD` — минимальный confidence (по умолчанию 0.25).
 - `NMS_THRESHOLD` — IoU-порог Non-Maximum Suppression (по умолчанию 0.5).
+- `DOG_LABELS` — список лейблов, считающихся просто собакой (по умолчанию `["dog"]`).
+- `DOG_NOMUZZLE_LABELS` — лейблы “без намордника”.
+- `DOG_MUZZLE_LABELS` — лейблы “с намордником”.
+- `CONF_THRESHOLD_DEFAULT` — минимальный порог для статистики (по умолчанию 0.25).
+- `LOW_CONF_THRESHOLD` — порог “низкой уверенности” (по умолчанию 0.6).
+- `SMALL_DOG_AREA_THR` — нормализованная площадь для маленькой собаки (по умолчанию 0.02).
+- `DATABASE_URL` — строка подключения к БД (по умолчанию `sqlite:///app.db`).
 - `DEVICE` — `cpu`, `cuda`, `cuda:0` и т.д.
 - `MAX_VIDEO_FRAMES` — ограничение на количество обрабатываемых кадров (0 = весь файл).
 
@@ -31,16 +38,31 @@ uvicorn app.main:app --reload
 
 ```json
 {
+  "request_id": "4e0680a9-1a8e-4e7f-8ddf-2c019e04e781",
   "detections": [
     {
-      "label": "muzzle",
+      "label": "dog_nomuzzle",
       "confidence": 0.91,
       "x_min": 123,
       "y_min": 77,
       "x_max": 344,
       "y_max": 280
     }
-  ]
+  ],
+  "stats": {
+    "dogs_total": 1,
+    "dogs_nomuzzle": 1,
+    "dogs_muzzle": 0,
+    "nomuzzle_rate": 1.0,
+    "conf_mean_nomuzzle": 0.91,
+    "conf_median_nomuzzle": 0.91,
+    "low_conf_nomuzzle_count": 0,
+    "bbox_area_median_dog": 0.18,
+    "small_dog_count": 0,
+    "inference_time_ms": 37.2,
+    "status": "success",
+    "error_message": null
+  }
 }
 ```
 
@@ -64,6 +86,18 @@ socket.onmessage = (event) => {
   // отобразить blob в <img>
 };
 ```
+
+### `GET /api/v1/history`
+
+Возвращает пагинированную историю запросов. Поддерживаются фильтры `from`, `to`, `status`, `source_type`, а также `limit`/`offset`.
+
+### `GET /api/v1/history/{request_id}`
+
+Полная информация по конкретному инференсу. Параметр `include_raw=true` добавляет сырой JSON ответа.
+
+### `GET /api/v1/stats/summary`
+
+Агрегированная статистика за период (по умолчанию последние 7 дней) с блоками `requests`, `dogs`, `performance`.
 
 ## Проверка
 

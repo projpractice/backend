@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import tempfile
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from time import perf_counter
 from typing import Optional
+from uuid import uuid4
 
 import cv2
 from fastapi import (
@@ -13,18 +17,37 @@ from fastapi import (
     FastAPI,
     File,
     HTTPException,
+    Query,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from app.config import Settings, get_settings
-from app.schemas import BoundingBoxSchema, ImageDetectionsResponse
+from app.db import (
+    HistoryFilters,
+    get_request,
+    get_summary,
+    init_db,
+    list_history,
+    save_inference_request,
+)
+from app.schemas import (
+    BoundingBoxSchema,
+    DetectionStatsSchema,
+    HistoryDetailResponse,
+    HistoryItemSchema,
+    HistoryListResponse,
+    ImageDetectionsResponse,
+    StatsSummaryResponse,
+)
 from app.services.detector import BoundingBox, MuzzleDetector, decode_image
 from app.services.video import annotate_video_file
+from app.stats import compute_stats
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -48,6 +71,7 @@ detector: Optional[MuzzleDetector] = None
 @app.on_event("startup")
 def load_model() -> None:
     global detector
+    init_db(settings.database_url)
     try:
         detector = MuzzleDetector(settings)
         logger.info("Модель успешно загружена из %s", settings.model_path)
@@ -76,6 +100,56 @@ def _box_to_schema(boxes: list[BoundingBox]) -> list[BoundingBoxSchema]:
     return [BoundingBoxSchema(**asdict(box)) for box in boxes]
 
 
+def _ensure_timezone(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _history_item_from_model(entry) -> HistoryItemSchema:
+    return HistoryItemSchema(
+        id=entry.id,
+        created_at=entry.created_at,
+        source_type=entry.source_type,
+        filename=entry.filename,
+        dogs_total=entry.dogs_total,
+        dogs_nomuzzle=entry.dogs_nomuzzle,
+        dogs_muzzle=entry.dogs_muzzle,
+        nomuzzle_rate=entry.nomuzzle_rate,
+        inference_time_ms=entry.inference_time_ms,
+        status=entry.status,
+    )
+
+
+def _history_detail_from_model(entry, include_raw: bool) -> HistoryDetailResponse:
+    payload = {
+        "id": entry.id,
+        "created_at": entry.created_at,
+        "source_type": entry.source_type,
+        "filename": entry.filename,
+        "content_hash": entry.content_hash,
+        "conf_threshold": entry.conf_threshold,
+        "image_width": entry.image_width,
+        "image_height": entry.image_height,
+        "dogs_total": entry.dogs_total,
+        "dogs_nomuzzle": entry.dogs_nomuzzle,
+        "dogs_muzzle": entry.dogs_muzzle,
+        "nomuzzle_rate": entry.nomuzzle_rate,
+        "conf_mean_nomuzzle": entry.conf_mean_nomuzzle,
+        "conf_median_nomuzzle": entry.conf_median_nomuzzle,
+        "low_conf_nomuzzle_count": entry.low_conf_nomuzzle_count,
+        "bbox_area_median_dog": entry.bbox_area_median_dog,
+        "small_dog_count": entry.small_dog_count,
+        "inference_time_ms": entry.inference_time_ms,
+        "status": entry.status,
+        "error_message": entry.error_message,
+        "raw_result_json": entry.raw_result_json if include_raw else None,
+    }
+    return HistoryDetailResponse(**payload)
+
+
 @app.post(
     "/detect/image",
     response_model=ImageDetectionsResponse,
@@ -92,8 +166,56 @@ async def detect_on_image(image: UploadFile = File(...)) -> ImageDetectionsRespo
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    height, width = frame.shape[:2]
+    start_time = perf_counter()
     boxes = await asyncio.to_thread(detector_instance.detect, frame)
-    return ImageDetectionsResponse(detections=_box_to_schema(boxes))
+    inference_time_ms = (perf_counter() - start_time) * 1000
+
+    detection_schemas = _box_to_schema(boxes)
+    stats_payload = compute_stats(
+        detection_schemas,
+        image_width=width,
+        image_height=height,
+        conf_threshold=settings.confidence_threshold,
+        config=settings,
+    )
+    stats_payload.update(
+        inference_time_ms=inference_time_ms,
+        status="success",
+        error_message=None,
+    )
+
+    stats_schema = DetectionStatsSchema(**stats_payload)
+    request_id = str(uuid4())
+    response = ImageDetectionsResponse(
+        request_id=request_id,
+        detections=detection_schemas,
+        stats=stats_schema,
+    )
+
+    content_hash = hashlib.sha256(payload).hexdigest()
+    raw_json = response.model_dump_json()
+
+    try:
+        await run_in_threadpool(
+            save_inference_request,
+            request_id=request_id,
+            source_type="image",
+            filename=image.filename,
+            content_hash=content_hash,
+            conf_threshold=settings.confidence_threshold,
+            image_width=width,
+            image_height=height,
+            stats=stats_schema.model_dump(),
+            inference_time_ms=inference_time_ms,
+            status="success",
+            error_message=None,
+            raw_result_json=raw_json,
+        )
+    except Exception:
+        logger.exception("Не удалось сохранить историю инференса.")
+
+    return response
 
 
 @app.post(
@@ -178,3 +300,75 @@ async def webcam_stream(websocket: WebSocket) -> None:
             await websocket.send_bytes(buffer.tobytes())
     except WebSocketDisconnect:
         logger.info("WebSocket disconnected")
+
+
+@app.get(
+    "/api/v1/history",
+    response_model=HistoryListResponse,
+    summary="Получить историю запросов инференса.",
+)
+async def history_list(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    date_from: Optional[datetime] = Query(None, alias="from"),
+    date_to: Optional[datetime] = Query(None, alias="to"),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    source_type: Optional[str] = Query(None),
+) -> HistoryListResponse:
+    filters = HistoryFilters(
+        date_from=_ensure_timezone(date_from),
+        date_to=_ensure_timezone(date_to),
+        status=status_filter,
+        source_type=source_type,
+    )
+    total, entries = await run_in_threadpool(list_history, filters, limit, offset)
+    items = [_history_item_from_model(entry) for entry in entries]
+    return HistoryListResponse(total=total, items=items)
+
+
+@app.get(
+    "/api/v1/history/{request_id}",
+    response_model=HistoryDetailResponse,
+    summary="Получить подробности конкретного инференса.",
+)
+async def history_detail(
+    request_id: str,
+    include_raw: bool = Query(False),
+) -> HistoryDetailResponse:
+    entry = await run_in_threadpool(get_request, request_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Запрос не найден.")
+    return _history_detail_from_model(entry, include_raw)
+
+
+@app.get(
+    "/api/v1/stats/summary",
+    response_model=StatsSummaryResponse,
+    summary="Агрегированная статистика за период.",
+)
+async def stats_summary(
+    date_from: Optional[datetime] = Query(None, alias="from"),
+    date_to: Optional[datetime] = Query(None, alias="to"),
+    source_type: Optional[str] = Query(None),
+) -> StatsSummaryResponse:
+    now = datetime.now(timezone.utc)
+    resolved_to = _ensure_timezone(date_to) or now
+    resolved_from = _ensure_timezone(date_from) or (resolved_to - timedelta(days=7))
+
+    filters = HistoryFilters(
+        date_from=resolved_from,
+        date_to=resolved_to,
+        source_type=source_type,
+    )
+    summary = await run_in_threadpool(get_summary, filters)
+    period = summary.get("period") or {}
+    period_payload = {
+        "from": period.get("from") or resolved_from,
+        "to": period.get("to") or resolved_to,
+    }
+    return StatsSummaryResponse(
+        period=period_payload,
+        requests=summary["requests"],
+        dogs=summary["dogs"],
+        performance=summary["performance"],
+    )
