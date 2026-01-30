@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import tempfile
 from dataclasses import asdict
@@ -231,33 +232,89 @@ async def detect_on_video(
         raise HTTPException(status_code=400, detail="Неизвестное имя видео файла.")
 
     file_suffix = Path(video.filename).suffix or ".mp4"
+    hasher = hashlib.sha256()
     with tempfile.NamedTemporaryFile(delete=False, suffix=file_suffix) as input_tmp:
         while chunk := await video.read(4 * 1024 * 1024):
             input_tmp.write(chunk)
+            hasher.update(chunk)
         input_path = Path(input_tmp.name)
 
     output_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
     output_path = Path(output_tmp.name)
     output_tmp.close()
 
+    collected_boxes: list[BoundingBoxSchema] = []
+
+    def collect_boxes(detections: list[BoundingBox]) -> None:
+        collected_boxes.extend(_box_to_schema(detections))
+
+    start_time = perf_counter()
     try:
-        await asyncio.to_thread(
+        processed_frames, fps, frame_width, frame_height = await asyncio.to_thread(
             annotate_video_file,
             detector_instance,
             input_path,
             output_path,
             settings.max_video_frames,
+            collect_boxes,
         )
     finally:
         _cleanup_file(input_path)
+    inference_time_ms = (perf_counter() - start_time) * 1000
 
     background_tasks.add_task(_cleanup_file, output_path)
     safe_name = f"annotated_{Path(video.filename).stem}.mp4"
-    return FileResponse(
+    stats_payload = compute_stats(
+        collected_boxes,
+        image_width=frame_width,
+        image_height=frame_height,
+        conf_threshold=settings.confidence_threshold,
+        config=settings,
+    )
+    stats_payload.update(
+        inference_time_ms=inference_time_ms,
+        status="success",
+        error_message=None,
+    )
+    stats_schema = DetectionStatsSchema(**stats_payload)
+    request_id = str(uuid4())
+
+    raw_payload = {
+        "request_id": request_id,
+        "filename": video.filename,
+        "processed_frames": processed_frames,
+        "fps": fps,
+        "stats": stats_schema.model_dump(),
+    }
+    raw_json = json.dumps(raw_payload)
+
+    try:
+        await run_in_threadpool(
+            save_inference_request,
+            request_id=request_id,
+            source_type="video",
+            filename=video.filename,
+            content_hash=hasher.hexdigest(),
+            conf_threshold=settings.confidence_threshold,
+            image_width=frame_width,
+            image_height=frame_height,
+            stats=stats_schema.model_dump(),
+            inference_time_ms=inference_time_ms,
+            status="success",
+            error_message=None,
+            raw_result_json=raw_json,
+        )
+    except Exception:
+        logger.exception("Не удалось сохранить историю инференса для видео.")
+
+    response = FileResponse(
         path=str(output_path),
         filename=safe_name,
         media_type="video/mp4",
     )
+    response.headers["X-Request-Id"] = request_id
+    response.headers["X-Processed-Frames"] = str(processed_frames)
+    return response
 
 
 @app.websocket("/ws/stream")

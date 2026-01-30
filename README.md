@@ -67,7 +67,7 @@ uvicorn app.main:app --reload
 ```
 
 ### `POST /detect/video`
-`multipart/form-data` с полем `video`. В ответе — mp4 файл c нанесёнными прямоугольниками (каждый кадр обрабатывается YOLO). Имя файла: `annotated_<original>.mp4`.
+`multipart/form-data` с полем `video`. В ответе — mp4 файл c нанесёнными прямоугольниками (каждый кадр обрабатывается YOLO). Имя файла: `annotated_<original>.mp4`. Статистика по всем кадрам сохраняется в БД; в заголовках ответа возвращаются `X-Request-Id` (для ручек history) и `X-Processed-Frames`.
 
 ### `WS /ws/stream`
 WebSocket принимает байтовые сообщения (каждое — JPEG-кадр с камеры) и отправляет обратно JPEG c разметкой. Текстовые сообщения `ping` → `pong`. Пример на JavaScript:

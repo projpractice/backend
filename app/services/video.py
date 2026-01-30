@@ -1,23 +1,24 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Tuple
+from typing import Callable, List, Optional, Tuple
 
 import cv2
 
-from app.services.detector import MuzzleDetector
+from app.services.detector import BoundingBox, MuzzleDetector
 
 
 def annotate_video_file(
-    detector: MuzzleDetector,
-    source_path: Path,
-    target_path: Path,
-    frame_limit: int = 0,
-) -> Tuple[int, float]:
+        detector: MuzzleDetector,
+        source_path: Path,
+        target_path: Path,
+        frame_limit: int = 0,
+        detection_callback: Optional[Callable[[List[BoundingBox]], None]] = None,
+) -> Tuple[int, float, int, int]:
     """
     Read a video file frame-by-frame, annotate it, and persist the result.
 
-    Returns a tuple ``(processed_frames, fps)``.
+    Returns a tuple ``(processed_frames, fps, width, height)``.
     """
     capture = cv2.VideoCapture(str(source_path))
     if not capture.isOpened():
@@ -39,7 +40,9 @@ def annotate_video_file(
         if not ok:
             break
 
-        annotated, _ = detector.annotate(frame)
+        annotated, detections = detector.annotate(frame)
+        if detection_callback:
+            detection_callback(detections)
         writer.write(annotated)
         frame_count += 1
 
@@ -48,4 +51,4 @@ def annotate_video_file(
 
     capture.release()
     writer.release()
-    return frame_count, fps
+    return frame_count, fps, width, height
