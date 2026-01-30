@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
@@ -80,8 +80,8 @@ class HistoryDetailResponse(BaseModel):
 class PeriodSchema(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    from_: Optional[datetime] = Field(None, alias="from")
-    to: Optional[datetime] = None
+    from_: date = Field(..., alias="from")
+    to: date
 
 
 class SummaryRequestsSchema(BaseModel):

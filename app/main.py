@@ -6,7 +6,7 @@ import json
 import logging
 import tempfile
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from time import perf_counter
 from typing import Optional
@@ -101,12 +101,20 @@ def _box_to_schema(boxes: list[BoundingBox]) -> list[BoundingBoxSchema]:
     return [BoundingBoxSchema(**asdict(box)) for box in boxes]
 
 
-def _ensure_timezone(dt: Optional[datetime]) -> Optional[datetime]:
-    if dt is None:
+def _date_to_utc(value: Optional[date], *, end_of_day: bool) -> Optional[datetime]:
+    if value is None:
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt
+    target_time = time.max if end_of_day else time.min
+    return datetime.combine(value, target_time, tzinfo=timezone.utc)
+
+
+def _normalize_filter_value(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    normalized = value.strip().lower()
+    if normalized == "all":
+        return None
+    return value
 
 
 def _history_item_from_model(entry) -> HistoryItemSchema:
@@ -146,8 +154,9 @@ def _history_detail_from_model(entry, include_raw: bool) -> HistoryDetailRespons
         "inference_time_ms": entry.inference_time_ms,
         "status": entry.status,
         "error_message": entry.error_message,
-        "raw_result_json": entry.raw_result_json if include_raw else None,
     }
+    if include_raw:
+        payload["raw_result_json"] = entry.raw_result_json
     return HistoryDetailResponse(**payload)
 
 
@@ -367,16 +376,16 @@ async def webcam_stream(websocket: WebSocket) -> None:
 async def history_list(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    date_from: Optional[datetime] = Query(None, alias="from"),
-    date_to: Optional[datetime] = Query(None, alias="to"),
+    date_from: Optional[date] = Query(None, alias="from"),
+    date_to: Optional[date] = Query(None, alias="to"),
     status_filter: Optional[str] = Query(None, alias="status"),
     source_type: Optional[str] = Query(None),
 ) -> HistoryListResponse:
     filters = HistoryFilters(
-        date_from=_ensure_timezone(date_from),
-        date_to=_ensure_timezone(date_to),
-        status=status_filter,
-        source_type=source_type,
+        date_from=_date_to_utc(date_from, end_of_day=False),
+        date_to=_date_to_utc(date_to, end_of_day=True),
+        status=_normalize_filter_value(status_filter),
+        source_type=_normalize_filter_value(source_type),
     )
     total, entries = await run_in_threadpool(list_history, filters, limit, offset)
     items = [_history_item_from_model(entry) for entry in entries]
@@ -404,27 +413,25 @@ async def history_detail(
     summary="Агрегированная статистика за период.",
 )
 async def stats_summary(
-    date_from: Optional[datetime] = Query(None, alias="from"),
-    date_to: Optional[datetime] = Query(None, alias="to"),
+    date_from: Optional[date] = Query(None, alias="from"),
+    date_to: Optional[date] = Query(None, alias="to"),
     source_type: Optional[str] = Query(None),
 ) -> StatsSummaryResponse:
-    now = datetime.now(timezone.utc)
-    resolved_to = _ensure_timezone(date_to) or now
-    resolved_from = _ensure_timezone(date_from) or (resolved_to - timedelta(days=7))
+    today_utc = datetime.now(timezone.utc).date()
+    resolved_to_date = date_to or today_utc
+    default_from_date = resolved_to_date - timedelta(days=6)
+    resolved_from_date = date_from or default_from_date
+    if resolved_from_date > resolved_to_date:
+        resolved_from_date = resolved_to_date
 
     filters = HistoryFilters(
-        date_from=resolved_from,
-        date_to=resolved_to,
-        source_type=source_type,
+        date_from=_date_to_utc(resolved_from_date, end_of_day=False),
+        date_to=_date_to_utc(resolved_to_date, end_of_day=True),
+        source_type=_normalize_filter_value(source_type),
     )
     summary = await run_in_threadpool(get_summary, filters)
-    period = summary.get("period") or {}
-    period_payload = {
-        "from": period.get("from") or resolved_from,
-        "to": period.get("to") or resolved_to,
-    }
     return StatsSummaryResponse(
-        period=period_payload,
+        period={"from": resolved_from_date, "to": resolved_to_date},
         requests=summary["requests"],
         dogs=summary["dogs"],
         performance=summary["performance"],

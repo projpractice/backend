@@ -33,6 +33,8 @@ uvicorn app.main:app --reload
 
 ## Endpoint'ы
 
+Подробный контракт, согласованный с фронтендом, описан в `backend.md`. Ниже — краткое описание основных ручек.
+
 ### `POST /detect/image`
 `multipart/form-data` с полем `image`. Возвращает JSON:
 
