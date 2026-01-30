@@ -29,17 +29,27 @@ class Settings(BaseSettings):
         description="IoU threshold used for Non-Maximum Suppression.",
     )
     dog_labels: List[str] = Field(
-        default_factory=lambda: ["dog"],
+        default_factory=lambda: ["dog", "dangerous_dogs"],
         alias="DOG_LABELS",
         description="Labels considered as general dog detections.",
     )
     dog_nomuzzle_labels: List[str] = Field(
-        default_factory=lambda: ["dog_nomuzzle", "dog_no_muzzle", "nomuzzle_dog"],
+        default_factory=lambda: [
+            "dog_nomuzzle",
+            "dog_no_muzzle",
+            "nomuzzle_dog",
+            "no_muzzle",
+        ],
         alias="DOG_NOMUZZLE_LABELS",
         description="Labels indicating a dog without a muzzle.",
     )
     dog_muzzle_labels: List[str] = Field(
-        default_factory=lambda: ["dog_muzzle", "dog_with_muzzle", "muzzle_dog"],
+        default_factory=lambda: [
+            "dog_muzzle",
+            "dog_with_muzzle",
+            "muzzle_dog",
+            "muzzle",
+        ],
         alias="DOG_MUZZLE_LABELS",
         description="Labels indicating a muzzled dog.",
     )
