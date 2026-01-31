@@ -285,6 +285,11 @@ async def detect_on_video(
         status="success",
         error_message=None,
     )
+    if processed_frames > 0:
+        for field in ("dogs_total", "dogs_nomuzzle", "dogs_muzzle"):
+            value = stats_payload.get(field)
+            if value is not None:
+                stats_payload[field] = int(round(value / processed_frames))
     stats_schema = DetectionStatsSchema(**stats_payload)
     request_id = str(uuid4())
 
